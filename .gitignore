@@ -21,7 +21,9 @@ pip-wheel-metadata/
 # Test files and test caches
 test_*.py
 *_test.py
-tests/
+!tests/
+!tests/**/*.py
+!tests/**/*.json
 .pytest_cache/
 .coverage
 coverage.xml
@@ -73,3 +75,7 @@ Thumbs.db
 promote.txt
 zj/
 permission_checks.py
+advice.md
+MULTI_AGENT_MIGRATION.md
+requirements-dev.txt
+requirements.txt

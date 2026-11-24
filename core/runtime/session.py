@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 from dataclasses import dataclass, field
@@ -26,6 +27,8 @@ from tools.project_tools import EditTool, GrepTool, LSTool
 from tools.registry import ToolRegistry
 from tools.todo_tool import TodoUpdateTool
 from tools.web_search import WebSearchTool
+
+logger = logging.getLogger(__name__)
 
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -70,6 +73,7 @@ class AgentSession:
     history_path: str = ""
     title: str = ""
     history_messages: list[dict] = field(default_factory=list)
+    memory_summarized_turns: int = 0
 
     def touch(self) -> None:
         self.updated_at = _now()
@@ -101,7 +105,62 @@ class AgentSession:
             self.title = self._make_title(content)
         self.touch()
         self.save_history()
+        if role == "assistant":
+            self._summarize_pending_history()
         return True
+
+    def _summarize_pending_history(self) -> None:
+        """Store complete history batches not yet represented in LongMemory."""
+        long_memory = getattr(self.runtime, "long_memory", None)
+        if long_memory is None:
+            return
+        threshold = max(1, int(getattr(self.runtime, "auto_summarize_threshold", 8)))
+        completed_turns: list[list[Message]] = []
+        pending_user: Optional[Message] = None
+        for item in self.history_messages:
+            role = item.get("role")
+            content = str(item.get("content") or "").strip()
+            if role == "user" and content:
+                pending_user = Message(
+                    role="user", content=content,
+                    timestamp=float(item.get("timestamp") or _now()),
+                )
+            elif role == "assistant" and content and pending_user is not None:
+                completed_turns.append([
+                    pending_user,
+                    Message(
+                        role="assistant", content=content,
+                        timestamp=float(item.get("timestamp") or _now()),
+                    ),
+                ])
+                pending_user = None
+
+        cursor = max(0, min(int(self.memory_summarized_turns), len(completed_turns)))
+        if cursor != self.memory_summarized_turns:
+            self.memory_summarized_turns = cursor
+            self.save_history()
+        while len(completed_turns) - cursor >= threshold:
+            batch_end = cursor + threshold
+            batch = [message for pair in completed_turns[cursor:batch_end] for message in pair]
+            try:
+                result = long_memory.summarize_and_store(batch)
+                if not result:
+                    logger.warning("Long-memory summarizer returned no summary: session=%s", self.session_id)
+                    return
+                self.memory_summarized_turns = batch_end
+                self.save_history()
+                logger.info(
+                    "Web session long-memory summary stored: session=%s turns=%s-%s",
+                    self.session_id, cursor + 1, batch_end,
+                )
+                cursor = batch_end
+            except Exception:
+                self.memory_summarized_turns = cursor
+                logger.exception(
+                    "Web session long-memory summary failed: session=%s turns=%s-%s",
+                    self.session_id, cursor + 1, batch_end,
+                )
+                return
 
     def save_history(self) -> None:
         if not self.history_path:
@@ -114,6 +173,7 @@ class AgentSession:
             "updated_at": self.updated_at,
             "title": self.title or self._derive_title(),
             "messages": self.history_messages,
+            "memory_summarized_turns": self.memory_summarized_turns,
         }
         with open(self.history_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -345,6 +405,7 @@ class AgentSessionManager:
             permission_fn=permission_fn,
             context_compressor=context_compressor,
             enable_multi_agent=self.enable_multi_agent,
+            auto_summarize_enabled=False,
             session_id=sid,
         )
         runtime.todo_store = todo_store
@@ -352,8 +413,12 @@ class AgentSessionManager:
         created_at = float(history_payload.get("created_at", _now())) if history_payload else _now()
         updated_at = float(history_payload.get("updated_at", created_at)) if history_payload else created_at
         title = str(history_payload.get("title") or "") if history_payload else ""
+        try:
+            summarized_turns = max(0, int(history_payload.get("memory_summarized_turns", 0))) if history_payload else 0
+        except (TypeError, ValueError):
+            summarized_turns = 0
 
-        return AgentSession(
+        session = AgentSession(
             session_id=sid,
             runtime=runtime,
             workspace_root=self.workspace_root,
@@ -364,7 +429,11 @@ class AgentSessionManager:
             history_path=self._history_path(sid),
             title=title,
             history_messages=history_messages,
+            memory_summarized_turns=summarized_turns,
         )
+        # Backfill complete batches for legacy histories that predate the cursor.
+        session._summarize_pending_history()
+        return session
 
     def _session_dir(self, session_id: str) -> str:
         return os.path.join(self.storage_root, session_id)

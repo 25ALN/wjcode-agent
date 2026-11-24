@@ -128,6 +128,7 @@ class AgentRuntime:
         scratchpad: Optional[Scratchpad] = None,
         session_id: Optional[str] = None,
         enable_multi_agent: bool = False,
+        auto_summarize_enabled: bool = True,
     ):
         self.llm = llm_client
         self.memory = memory or ShortMemory(max_length=60, max_tokens=max_conversation_tokens)
@@ -138,6 +139,7 @@ class AgentRuntime:
         self.tool_registry = tool_registry
         self.max_conversation_tokens = max_conversation_tokens
         self.auto_summarize_threshold = auto_summarize_threshold
+        self.auto_summarize_enabled = auto_summarize_enabled
         self._conversation_turns = 0
         self.project_context = project_context
         self.todo_list = todo_list
@@ -161,8 +163,8 @@ class AgentRuntime:
         self.multi_agent_orchestrator = None
         if enable_multi_agent:
             # Imported lazily to keep the single-agent runtime dependency graph intact.
-            from core.multi_agent import MultiAgentOrchestrator
-            self.multi_agent_orchestrator = MultiAgentOrchestrator(self)
+            from core.multi_agent.graph import LangGraphMultiAgentOrchestrator
+            self.multi_agent_orchestrator = LangGraphMultiAgentOrchestrator(self)
 
     def run(self, user_input: str) -> str:
         final = ""
@@ -2083,6 +2085,8 @@ class AgentRuntime:
         return reply
 
     def _maybe_auto_summarize(self):
+        if not self.auto_summarize_enabled:
+            return
         self._conversation_turns += 1
         if self.long_memory and self._conversation_turns >= self.auto_summarize_threshold:
             self._auto_summarize()

@@ -86,6 +86,7 @@ class Scratchpad:
             self.add_attempt(f"{tool_name}: {observation_text}")
 
         if self._looks_like_error(observation_text):
+
             self.add_blocker(f"{tool_name}: {observation_text}")
             if "拒绝" in observation_text or "没有读取权限" in observation_text:
                 self.add_next_step("该目标不可访问；停止重试或绕过，使用其他已授权证据")

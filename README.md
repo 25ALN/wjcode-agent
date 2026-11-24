@@ -7,7 +7,7 @@
 ## 核心能力
 
 - **ReAct + Planning 混合执行**：简单问题直接回答或轻量 ReAct；复杂编程任务进入 Planning，执行过程中根据工具观察继续调整计划。
-- **轻量 Multi-Agent Workflow（可选）**：复杂执行任务由 Coordinator 先委派给 Explore；依据 Worker Result 动态决定结束或继续 Implement -> Test。测试失败会携带 evidence 回流 Implement，默认最多重试 2 次。
+- **轻量 Multi-Agent Workflow（可选）**：LangGraph 串行图负责 Explore → Implement → Test 的条件路由、失败反馈和有限重试；现有 Runtime 继续执行各角色的模型、工具与权限逻辑。
 - **Runtime 主导的项目分析**：分析整个项目、架构、亮点、难点时进入 Project Analysis Session，由 Runtime 维护 checklist、coverage、evidence 和 search planner，避免模型读几个文件就提前总结。
 - **Function Calling 工具循环**：支持 `ls`、`grep`、`read_file`、`write_file`、`edit_file`、`execute_code`、`web_search`、`update_todo`。
 - **权限系统**：写文件、编辑文件、执行代码、联网搜索等操作按风险级别确认；Web 端支持权限挂起和恢复。
@@ -16,6 +16,8 @@
 - **上下文压缩**：短期上下文过大时自动摘要旧历史，并写入长期记忆。
 - **Web 工作台**：三栏界面，支持历史会话、Markdown 回答、thinking/activity 状态、工具调用面板、权限审批、Planning/Todo/Scratchpad 侧栏。
 - **Token 统计**：CLI 或 Web 服务 `Ctrl+C` 退出时输出本次运行的 token 消耗统计，优先使用 DeepSeek API 返回的真实 usage，没有 usage 时显示估算值。
+
+串行 LangGraph 迁移、可复跑基线和后续工作见 [多 Agent 迁移记录](MULTI_AGENT_MIGRATION.md)。
 
 ## 快速开始
 
@@ -31,7 +33,7 @@ source venv/bin/activate
 项目没有强制 Node 构建流程，前端由 FastAPI 直接托管。
 
 ```bash
-pip install python-dotenv fastapi uvicorn pytest
+pip install -r requirements-dev.txt
 ```
 
 如果需要启用 RAG/BGE-M3，可额外安装相关依赖：
