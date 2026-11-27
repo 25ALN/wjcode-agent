@@ -2,6 +2,7 @@ import os
 import time
 import json
 import logging
+import threading
 import urllib.request
 import urllib.error
 from typing import List, Optional, Generator, Dict, Any
@@ -50,6 +51,7 @@ class DeepSeekClient:
             "estimated_completion_tokens": 0,
             "estimated_total_tokens": 0,
         }
+        self._usage_lock = threading.Lock()
 
     def generate(
         self,
@@ -106,11 +108,13 @@ class DeepSeekClient:
 
     def get_usage_summary(self) -> dict:
         """Return accumulated API token usage for the current client instance."""
-        return dict(self._usage)
+        with self._usage_lock:
+            return dict(self._usage)
 
     def reset_usage_summary(self) -> None:
-        for key in self._usage:
-            self._usage[key] = 0
+        with self._usage_lock:
+            for key in self._usage:
+                self._usage[key] = 0
 
     def check_available(self) -> bool:
         try:
@@ -253,6 +257,12 @@ class DeepSeekClient:
         response: dict,
         estimated_prompt_tokens: int = 0,
         estimated_completion_tokens: int = 0,
+    ) -> None:
+        with self._usage_lock:
+            self._record_usage_unlocked(response, estimated_prompt_tokens, estimated_completion_tokens)
+
+    def _record_usage_unlocked(
+        self, response: dict, estimated_prompt_tokens: int, estimated_completion_tokens: int,
     ) -> None:
         self._usage["requests"] += 1
         self._usage["estimated_prompt_tokens"] += int(estimated_prompt_tokens or 0)

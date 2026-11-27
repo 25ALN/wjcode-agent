@@ -20,6 +20,7 @@ ERROR = "error"
 DONE = "done"
 AGENT_TASK_UPDATE = "agent_task_update"
 AGENT_TASK_RESULT = "agent_task_result"
+MULTI_AGENT_MODE_UPDATE = "multi_agent_mode_update"
 
 
 @dataclass

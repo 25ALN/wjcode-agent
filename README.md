@@ -7,7 +7,7 @@
 ## 核心能力
 
 - **ReAct + Planning 混合执行**：简单问题直接回答或轻量 ReAct；复杂编程任务进入 Planning，执行过程中根据工具观察继续调整计划。
-- **轻量 Multi-Agent Workflow（可选）**：LangGraph 串行图负责 Explore → Implement → Test 的条件路由、失败反馈和有限重试；现有 Runtime 继续执行各角色的模型、工具与权限逻辑。
+- **轻量 Multi-Agent Workflow（可选）**：当前会话可通过明确的对话请求动态启用；模型判断任务值得拆分后，LangGraph 在有明确实施计划时最多并行执行两个只读 Explore 子任务，汇总后串行执行 Implement → Test 与有限重试。
 - **Runtime 主导的项目分析**：分析整个项目、架构、亮点、难点时进入 Project Analysis Session，由 Runtime 维护 checklist、coverage、evidence 和 search planner，避免模型读几个文件就提前总结。
 - **Function Calling 工具循环**：支持 `ls`、`grep`、`read_file`、`write_file`、`edit_file`、`execute_code`、`web_search`、`update_todo`。
 - **权限系统**：写文件、编辑文件、执行代码、联网搜索等操作按风险级别确认；Web 端支持权限挂起和恢复。
@@ -17,7 +17,7 @@
 - **Web 工作台**：三栏界面，支持历史会话、Markdown 回答、thinking/activity 状态、工具调用面板、权限审批、Planning/Todo/Scratchpad 侧栏。
 - **Token 统计**：CLI 或 Web 服务 `Ctrl+C` 退出时输出本次运行的 token 消耗统计，优先使用 DeepSeek API 返回的真实 usage，没有 usage 时显示估算值。
 
-串行 LangGraph 迁移、可复跑基线和后续工作见 [多 Agent 迁移记录](MULTI_AGENT_MIGRATION.md)。
+串行 LangGraph 迁移、可复跑基线和后续工作见 [多 Agent 迁移记录](MULTI_AGENT_MIGRATION.md)。并行工作流的分阶段计划与实施记录见 [多 Agent 并行计划](MULTI_AGENT_PARALLEL_PLAN.md)。
 
 ## 快速开始
 
@@ -52,8 +52,11 @@ DEEPSEEK_MODEL=deepseek-chat
 DEEPSEEK_TIMEOUT=30
 DEEPSEEK_RETRY_TIMES=1
 
-# 可选：启用 Web 会话中的轻量 Multi-Agent Workflow
+# 可选：启动时预加载多 Agent 能力；默认仍是单 Agent
 AGENT_ENABLE_MULTI_AGENT=true
+
+# 可选：关闭并行 Explore，保留串行多 Agent 回退路径
+AGENT_MULTI_AGENT_PARALLEL_EXPLORE=false
 ```
 
 
@@ -67,13 +70,15 @@ AGENT_ENABLE_MULTI_AGENT=true
 python -m server.main --host 127.0.0.1 --port 8000
 ```
 
-启用多 Agent 后端工作流：
+启动时预加载多 Agent 后端工作流：
 
 ```bash
 AGENT_ENABLE_MULTI_AGENT=true python -m server.main --host 127.0.0.1 --port 8000
 ```
 
-页面保持单聊天窗口；复杂执行任务会在后端执行动态的 Explore / Implement / Test 协作。
+页面保持单聊天窗口。默认使用单 Agent；即使未设置上述环境变量，也可以在对话中说“你可以开启几个子 Agent 辅助后续任务”。模型判断适合后，当前会话下一轮即可使用 LangGraph 工作流，无须重启。有明确实施计划时，最多两个只读 Explore 子任务并行执行；Implement 和 Test 仍串行。并行探索遇到权限请求时会暂停，逐项审批后只恢复对应子任务；也可以在审批卡中取消整批。
+
+三种模式在本仓库历史修复任务上的真实模型运行、原始轨迹和复跑命令见 [历史修复任务评测](tests/real_eval/README.md)。[阶段 7 固定任务评测](tests/STAGE7.md) 用于回归检查。当前评估不足以改变默认单 Agent 策略。
 
 然后打开：
 
@@ -109,11 +114,13 @@ python main.py --tools
 python main.py --tools --rag
 ```
 
-启用工具和轻量 Multi-Agent Workflow：
+启动时预加载轻量 Multi-Agent Workflow：
 
 ```bash
 python main.py --tools --multi-agent
 ```
+
+即使不带 `--multi-agent`，也可以在当前 CLI 对话中明确要求开启子 Agent；模型同意后，下一轮任务即可使用。
 
 CLI 中输入 `/exit` 或按 `Ctrl+C` 退出时，会输出本次 CLI 会话的 token 统计。
 

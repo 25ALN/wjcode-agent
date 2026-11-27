@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
+from threading import Lock
 from typing import Dict, Optional
 from uuid import uuid4
 
@@ -50,12 +51,14 @@ class WebPermissionController:
         self.manager = manager
         self.last_denial_reason = ""
         self._pending: Dict[str, PendingPermissionRequest] = {}
+        self._pending_lock = Lock()
 
     @property
     def pending(self) -> Optional[PendingPermissionRequest]:
-        for request in self._pending.values():
-            if not request.resolved:
-                return request
+        with self._pending_lock:
+            for request in self._pending.values():
+                if not request.resolved:
+                    return request
         return None
 
     def approve(self, tool_name: str, args: dict) -> bool:
@@ -73,23 +76,35 @@ class WebPermissionController:
             args=dict(args),
             decision=decision,
         )
-        self._pending[request.request_id] = request
+        with self._pending_lock:
+            self._pending[request.request_id] = request
         raise PermissionPending(request)
 
     def resolve(self, request_id: str, approved: bool) -> bool:
-        request = self._pending.get(request_id)
-        if request is None or request.resolved:
-            return False
-        request.resolved = True
-        request.approved = bool(approved)
-        return True
+        with self._pending_lock:
+            request = self._pending.get(request_id)
+            if request is None or request.resolved:
+                return False
+            request.resolved = True
+            request.approved = bool(approved)
+            return True
 
     def get(self, request_id: str) -> Optional[PendingPermissionRequest]:
-        return self._pending.get(request_id)
+        with self._pending_lock:
+            return self._pending.get(request_id)
 
     def clear_resolved(self) -> None:
-        self._pending = {
-            rid: request
-            for rid, request in self._pending.items()
-            if not request.resolved
-        }
+        with self._pending_lock:
+            self._pending = {
+                rid: request
+                for rid, request in self._pending.items()
+                if not request.resolved
+            }
+
+    def cancel_requests(self, request_ids: list[str]) -> None:
+        with self._pending_lock:
+            for request_id in request_ids:
+                request = self._pending.get(request_id)
+                if request is not None and not request.resolved:
+                    request.resolved = True
+                    request.approved = False

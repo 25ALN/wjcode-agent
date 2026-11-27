@@ -214,6 +214,24 @@ def create_app(service: Optional[AgentWebService] = None):
             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
         )
 
+    @app.post("/sessions/{session_id}/permissions/cancel-parallel")
+    def cancel_parallel_permissions(session_id: str):
+        try:
+            session = svc().get_session(session_id)
+            orchestrator = getattr(session.runtime, "multi_agent_orchestrator", None)
+            if (orchestrator is None or not orchestrator.waiting_for_permission
+                    or not orchestrator.waiting_request_id):
+                raise InvalidRequestError("没有等待取消的并行探索任务")
+        except SessionNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except InvalidRequestError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return StreamingResponse(
+            svc().cancel_parallel_permissions_sse(session_id),
+            media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )
+
     @app.post("/sessions/{session_id}/permissions/{request_id}")
     def resolve_permission(
         session_id: str,

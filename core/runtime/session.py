@@ -12,7 +12,7 @@ from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
 
 from core.compression import ContextCompressor
-from core.events import AgentEvent, ERROR, FINAL, USER_MESSAGE
+from core.events import AgentEvent, ERROR, FINAL, USER_MESSAGE, MULTI_AGENT_MODE_UPDATE
 from core.memory import LongMemory, ShortMemory
 from core.message import Message
 from core.permission import PermissionManager
@@ -74,11 +74,23 @@ class AgentSession:
     title: str = ""
     history_messages: list[dict] = field(default_factory=list)
     memory_summarized_turns: int = 0
+    multi_agent_decisions: list[dict] = field(default_factory=list)
 
     def touch(self) -> None:
         self.updated_at = _now()
 
     def record_event(self, event: AgentEvent) -> bool:
+        if event.type == MULTI_AGENT_MODE_UPDATE:
+            self.multi_agent_decisions.append({
+                "timestamp": event.timestamp,
+                "mode": str(event.data.get("mode") or "single"),
+                "reason": str(event.data.get("reason") or "")[:300],
+                "requested": bool(event.data.get("requested")),
+                "enabled": bool(event.data.get("enabled")),
+            })
+            self.touch()
+            self.save_history()
+            return True
         role = None
         content = None
         if event.type == USER_MESSAGE:
@@ -174,6 +186,10 @@ class AgentSession:
             "title": self.title or self._derive_title(),
             "messages": self.history_messages,
             "memory_summarized_turns": self.memory_summarized_turns,
+            "multi_agent_enabled": bool(getattr(self.runtime, "multi_agent_enabled", False)),
+            "multi_agent_activation_time": getattr(self.runtime, "multi_agent_activation_time", None),
+            "multi_agent_decision_reason": getattr(self.runtime, "multi_agent_decision_reason", ""),
+            "multi_agent_decisions": self.multi_agent_decisions[-100:],
         }
         with open(self.history_path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)
@@ -196,8 +212,15 @@ class AgentSession:
             if hasattr(self.runtime.todo_list, "progress"):
                 todo_progress = self.runtime.todo_list.progress()
         pending = None
-        if self.permission_controller is not None and self.permission_controller.pending:
-            pending = self.permission_controller.pending.to_dict()
+        if self.permission_controller is not None:
+            orchestrator = getattr(self.runtime, "multi_agent_orchestrator", None)
+            active_id = getattr(orchestrator, "waiting_request_id", None)
+            active = self.permission_controller.get(active_id) if active_id else None
+            request = active if active_id else self.permission_controller.pending
+            if request is not None:
+                pending = request.to_dict()
+                if active_id:
+                    pending["parallel_batch"] = True
         scratchpad = None
         if getattr(self.runtime, "scratchpad", None) is not None:
             scratchpad = self.runtime.scratchpad.to_dict()
@@ -216,6 +239,10 @@ class AgentSession:
             "todo_progress": todo_progress,
             "pending_permission": pending,
             "scratchpad": scratchpad,
+            "execution_mode": "multi_agent" if getattr(self.runtime, "multi_agent_enabled", False) else "single",
+            "multi_agent_activation_time": getattr(self.runtime, "multi_agent_activation_time", None),
+            "multi_agent_decision_reason": getattr(self.runtime, "multi_agent_decision_reason", ""),
+            "last_multi_agent_decision": self.multi_agent_decisions[-1] if self.multi_agent_decisions else None,
         }
         if include_messages:
             payload["messages"] = visible_messages
@@ -408,6 +435,11 @@ class AgentSessionManager:
             auto_summarize_enabled=False,
             session_id=sid,
         )
+        if history_payload and history_payload.get("multi_agent_enabled") is True:
+            runtime._ensure_multi_agent_orchestrator()
+            runtime.multi_agent_enabled = True
+            runtime.multi_agent_activation_time = history_payload.get("multi_agent_activation_time")
+            runtime.multi_agent_decision_reason = str(history_payload.get("multi_agent_decision_reason") or "")
         runtime.todo_store = todo_store
 
         created_at = float(history_payload.get("created_at", _now())) if history_payload else _now()
@@ -418,6 +450,9 @@ class AgentSessionManager:
         except (TypeError, ValueError):
             summarized_turns = 0
 
+        saved_decisions = history_payload.get("multi_agent_decisions") if history_payload else None
+        if not isinstance(saved_decisions, list):
+            saved_decisions = []
         session = AgentSession(
             session_id=sid,
             runtime=runtime,
@@ -428,6 +463,7 @@ class AgentSessionManager:
             storage_dir=session_dir,
             history_path=self._history_path(sid),
             title=title,
+            multi_agent_decisions=[item for item in saved_decisions if isinstance(item, dict)][-100:],
             history_messages=history_messages,
             memory_summarized_turns=summarized_turns,
         )
@@ -515,6 +551,10 @@ class AgentSessionManager:
             "todo_progress": 0.0,
             "pending_permission": None,
             "scratchpad": None,
+            "execution_mode": "multi_agent" if payload.get("multi_agent_enabled") is True else "single",
+            "multi_agent_activation_time": payload.get("multi_agent_activation_time"),
+            "multi_agent_decision_reason": str(payload.get("multi_agent_decision_reason") or ""),
+            "last_multi_agent_decision": (payload.get("multi_agent_decisions") or [None])[-1],
         }
 
     @staticmethod

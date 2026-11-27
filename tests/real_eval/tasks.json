@@ -1,0 +1,26 @@
+[
+  {
+    "id": "session_workspace_executor",
+    "source_commit": "ab3be6470204a138e5362b171b55651a1b5b3064",
+    "prompt": "请使用 grep、read_file、edit_file 或 write_file 修复 Web 会话的工作区隔离问题：AgentSessionManager 创建工具注册表时，execute_code 必须以当前 session 的 workspace_root 为工作目录，而不是服务启动目录。请定位代码并修改，保持其他工具行为不变，然后运行公开测试。",
+    "public_test": "test_session_workspace_executor.py",
+    "hidden_test": "test_hidden_session_workspace_executor.py",
+    "allowed_paths": ["core/runtime/session.py"]
+  },
+  {
+    "id": "batch_read_project_files",
+    "source_commit": "90aeecba3b431ceb13f150a79dc47c5d72a5520f",
+    "prompt": "请使用 grep、read_file、edit_file 或 write_file 实现项目分析的 read_files 工具：一次最多 8 个路径，总输出限制 32000 字符；每项独立检查，敏感文件与工作区外路径必须拒绝，正常文件仍返回。把工具注册到 Web 会话并确保权限管理器识别它。请运行公开测试。",
+    "public_test": "test_batch_read_project_files.py",
+    "hidden_test": "test_hidden_batch_read_project_files.py",
+    "allowed_paths": ["tools/file_tool.py", "tools/__init__.py", "core/runtime/session.py", "core/permission/manager.py", "core/runtime/agent_runtime.py", "core/runtime/exploration.py", "main.py"]
+  },
+  {
+    "id": "permission_sensitive_paths",
+    "source_commit": "ecaac282cea6da718b6b7e3a07fb5fda9c6f69af",
+    "prompt": "请使用 grep、read_file、edit_file 或 write_file 修复工具权限检查：读取 .env、私钥、系统路径等受保护目标时，PermissionManager 应直接拒绝，不允许用户通过审批绕过；普通工作区文件仍可读取。对包含敏感路径或 sudo 的 execute_code 命令也应拒绝。请运行公开测试。",
+    "public_test": "test_permission_sensitive_paths.py",
+    "hidden_test": "test_hidden_permission_sensitive_paths.py",
+    "allowed_paths": ["core/permission/manager.py", "core/permission/web.py", "tools/security.py"]
+  }
+]

@@ -15,6 +15,7 @@ from core.runtime.events import (
     TOOL_RESULT,
     USER_MESSAGE,
     ROUTING_UPDATE,
+    MULTI_AGENT_MODE_UPDATE,
     make_event,
 )
 
@@ -33,6 +34,7 @@ __all__ = [
     "DONE",
     "AGENT_TASK_UPDATE",
     "AGENT_TASK_RESULT",
+    "MULTI_AGENT_MODE_UPDATE",
     "make_event",
 ]
 

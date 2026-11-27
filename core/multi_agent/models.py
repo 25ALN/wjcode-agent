@@ -23,6 +23,18 @@ class TaskStatus(str, Enum):
     FAILED = "failed"
 
 
+class FailureKind(str, Enum):
+    NONE = "none"
+    ASSERTION_FAILURE = "assertion_failure"
+    NONZERO_EXIT = "nonzero_exit"
+    TIMEOUT = "timeout"
+    PERMISSION_DENIED = "permission_denied"
+    TOOL_ERROR = "tool_error"
+    CANCELLED = "cancelled"
+    PARSE_ERROR = "parse_error"
+    WORKER_ERROR = "worker_error"
+
+
 @dataclass
 class AgentTask:
     """A bounded unit of work given to one specialised agent."""
@@ -30,6 +42,7 @@ class AgentTask:
     role: AgentRole
     instruction: str
     acceptance_criteria: List[str] = field(default_factory=list)
+    scope: List[str] = field(default_factory=list)
     id: str = field(default_factory=lambda: uuid4().hex)
     status: TaskStatus = TaskStatus.PENDING
     result: Optional["AgentTaskResult"] = None
@@ -40,6 +53,7 @@ class AgentTask:
             "role": self.role.value,
             "instruction": self.instruction,
             "acceptance_criteria": list(self.acceptance_criteria),
+            "scope": list(self.scope),
             "status": self.status.value,
             "result": self.result.to_dict() if self.result else None,
         }
@@ -57,6 +71,8 @@ class AgentTaskResult:
     verification: List[str] = field(default_factory=list)
     risks: List[str] = field(default_factory=list)
     error: Optional[str] = None
+    failure_kind: FailureKind = FailureKind.NONE
+    result_source: str = "structured"
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -68,4 +84,6 @@ class AgentTaskResult:
             "verification": list(self.verification),
             "risks": list(self.risks),
             "error": self.error,
+            "failure_kind": self.failure_kind.value,
+            "result_source": self.result_source,
         }

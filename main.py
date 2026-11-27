@@ -3,7 +3,7 @@
 用法:
     python3 main.py              # 纯聊天（无工具/无RAG）
     python3 main.py --tools      # 启用全部工具（读写文件/执行代码/联网搜索）
-    python3 main.py --tools --multi-agent  # 启用主管 + Explore/Implement/Test 工作流
+    python3 main.py --tools --multi-agent  # 启动时预加载多 Agent 工作流
     python3 main.py --tools --rag  # 全部启用（含RAG知识库）
 
 LLM 后端：DeepSeek API（deepseek-chat）
@@ -195,7 +195,7 @@ def main():
     print("=" * 55)
     print(f"  模型: deepseek-chat | 上下文: 128K")
     print(f"  工具: {'✅ 启用' if use_tools else '❌ 禁用'}  |  RAG: {'✅ 启用' if use_rag else '❌ 禁用'}")
-    print(f"  多 Agent: {'✅ 启用' if use_multi_agent else '❌ 禁用'}（多阶段实施任务才会委派）")
+    print(f"  多 Agent: {'✅ 已预加载' if use_multi_agent else '⏳ 可在对话中启用'}（默认单 Agent）")
 
     project_ctx = ProjectContext(os.path.join(project_root, "AGENT.md"))
     if project_ctx.is_loaded:
@@ -205,7 +205,7 @@ def main():
     print("  输入对话内容，/exit 退出，/clear 清空记忆")
     print("  /todo show | add <描述> | start <序号> | done <序号> [结果] | block <序号> [原因]")
     print("  先判断工具需求：单步 ReAct，多阶段 Planning，不确定时最多 3 次只读探针")
-    print("  --multi-agent 会让 Planning 实施任务依次交给 Explore、Implement、Test，再由主管汇总")
+    print("  对话中明确提出使用子 Agent，模型同意后即可在当前会话使用，无须重启")
     if use_rag:
         print("  💡 RAG 示例问题: '这个项目采用什么架构？'")
     print("=" * 55)

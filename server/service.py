@@ -122,9 +122,18 @@ class AgentWebService:
     def pending_permission(self, session_id: str) -> Optional[dict]:
         session = self.get_session(session_id)
         controller = session.permission_controller
-        if controller is None or controller.pending is None:
+        if controller is None:
             return None
-        return controller.pending.to_dict()
+        orchestrator = getattr(session.runtime, "multi_agent_orchestrator", None)
+        active_id = getattr(orchestrator, "waiting_request_id", None)
+        active = controller.get(active_id) if active_id else None
+        request = active if active_id else controller.pending
+        if request is None:
+            return None
+        payload = request.to_dict()
+        if active_id:
+            payload["parallel_batch"] = True
+        return payload
 
     def run_message(self, session_id: str, content: str) -> Iterator[AgentEvent]:
         session = self.get_session(session_id)
@@ -159,7 +168,7 @@ class AgentWebService:
                 f"permission request cannot be resolved: {request_id}"
             )
         session.touch()
-        for event in session.runtime.resume_events(bool(approved)):
+        for event in session.runtime.resume_events(bool(approved), request_id=request_id):
             session.record_event(event)
             yield event
 
@@ -181,6 +190,32 @@ class AgentWebService:
             ))
             yield sse_encode(make_event(DONE, {}, session_id=session_id))
 
+    def cancel_parallel_permissions(self, session_id: str) -> Iterator[AgentEvent]:
+        session = self.get_session(session_id)
+        orchestrator = getattr(session.runtime, "multi_agent_orchestrator", None)
+        if (orchestrator is None or not orchestrator.waiting_for_permission
+                or not getattr(orchestrator, "waiting_request_id", None)):
+            raise InvalidRequestError("没有等待取消的并行探索任务")
+        controller = session.permission_controller
+        if controller is not None:
+            request_ids = [item["permission"]["request_id"]
+                           for item in orchestrator._state.get("parallel_results", [])
+                           if item.get("permission")]
+            controller.cancel_requests(request_ids)
+        session.touch()
+        for event in session.runtime.cancel_multi_agent_pending_events():
+            session.record_event(event)
+            yield event
+
+    def cancel_parallel_permissions_sse(self, session_id: str) -> Iterator[str]:
+        try:
+            yield from iter_sse(self.cancel_parallel_permissions(session_id))
+        except AgentWebServiceError:
+            raise
+        except Exception as exc:
+            yield sse_encode(make_event(ERROR, {"message": f"取消并行探索失败: {str(exc)[:200]}"}, session_id))
+            yield sse_encode(make_event(DONE, {}, session_id))
+
     def error_event(self, message: str, session_id: Optional[str] = None) -> AgentEvent:
         return make_event(ERROR, {"message": message}, session_id=session_id)
 
@@ -199,6 +234,12 @@ class AgentWebService:
         if request is None or request.resolved:
             raise PermissionRequestNotFoundError(
                 f"permission request not found: {request_id}"
+            )
+        orchestrator = getattr(session.runtime, "multi_agent_orchestrator", None)
+        active_id = getattr(orchestrator, "waiting_request_id", None)
+        if active_id and request_id != active_id:
+            raise PermissionRequestNotFoundError(
+                f"permission request is not active for this worker: {request_id}"
             )
         return session, request
 

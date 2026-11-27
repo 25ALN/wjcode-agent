@@ -1,5 +1,6 @@
 import logging
 import re
+import time
 from typing import List, Optional, Generator, Callable, Any, Dict
 from uuid import uuid4
 from core.message import Message
@@ -18,6 +19,7 @@ from core.events import (
     TOOL_CALL,
     TOOL_RESULT,
     USER_MESSAGE,
+    MULTI_AGENT_MODE_UPDATE,
     make_event,
 )
 from core.planning import PlanningManager
@@ -161,10 +163,18 @@ class AgentRuntime:
         self._route_upgraded = False
         self._route_tool_history = []
         self.multi_agent_orchestrator = None
+        self.multi_agent_enabled = False
+        self.multi_agent_activation_time = None
+        self.multi_agent_decision_reason = ""
         if enable_multi_agent:
-            # Imported lazily to keep the single-agent runtime dependency graph intact.
+            self._ensure_multi_agent_orchestrator()
+
+    def _ensure_multi_agent_orchestrator(self) -> None:
+        if self.multi_agent_orchestrator is None:
+            from core.multi_agent.config import parallel_explore_enabled
             from core.multi_agent.graph import LangGraphMultiAgentOrchestrator
-            self.multi_agent_orchestrator = LangGraphMultiAgentOrchestrator(self)
+            self.multi_agent_orchestrator = LangGraphMultiAgentOrchestrator(
+                self, parallel_explore=parallel_explore_enabled())
 
     def run(self, user_input: str) -> str:
         final = ""
@@ -199,6 +209,49 @@ class AgentRuntime:
             self._start_scratchpad(user_input)
             yield self._event(USER_MESSAGE, {"content": user_input})
 
+            from core.multi_agent.activation import request_kind, decide_activation, decide_task_delegation
+            request = request_kind(user_input)
+            activation_for_current_task = False
+            if request == "disable":
+                self.multi_agent_enabled = False
+                self.multi_agent_decision_reason = "用户明确关闭多 Agent"
+                yield self._event(MULTI_AGENT_MODE_UPDATE, {
+                    "mode": "single", "reason": self.multi_agent_decision_reason,
+                    "requested": True, "enabled": False,
+                })
+                reply = self._finalize_response("已关闭当前会话的多 Agent 模式，后续按单 Agent 执行。")
+                yield self._event(FINAL, {"content": reply})
+                yield self._event(DONE, {})
+                return
+            if request == "enable":
+                try:
+                    decision = decide_activation(self.llm, user_input)
+                except (ValueError, TypeError, KeyError) as exc:
+                    yield self._event(ERROR, {"message": f"无法判断是否启用多 Agent：{exc}"})
+                    yield self._event(DONE, {})
+                    return
+                if decision.requested:
+                    self.multi_agent_decision_reason = decision.reason
+                    if decision.enabled:
+                        self._ensure_multi_agent_orchestrator()
+                        self.multi_agent_enabled = True
+                        self.multi_agent_activation_time = time.time()
+                    else:
+                        self.multi_agent_enabled = False
+                    yield self._event(MULTI_AGENT_MODE_UPDATE, {
+                        "mode": "multi_agent" if self.multi_agent_enabled else "single",
+                        "reason": decision.reason, "requested": True,
+                        "enabled": self.multi_agent_enabled,
+                        "activation_time": self.multi_agent_activation_time,
+                    })
+                    if not decision.execute_now:
+                        prefix = "已为当前会话启用多 Agent。下一轮任务可直接使用。" if decision.enabled else "当前会话继续使用单 Agent。"
+                        reply = self._finalize_response(f"{prefix}原因：{decision.reason}")
+                        yield self._event(FINAL, {"content": reply})
+                        yield self._event(DONE, {})
+                        return
+                    activation_for_current_task = decision.enabled
+
             if self.context_compressor is not None:
                 self._check_and_compress()
 
@@ -214,12 +267,25 @@ class AgentRuntime:
                     yield self._event(PLANNING_UPDATE, self._planning_payload(update))
                     yield self._event(TODO_UPDATE, self._todo_payload())
 
-            if (
-                self.multi_agent_orchestrator is not None
-                and self.multi_agent_orchestrator.should_delegate(user_input, self.route)
-            ):
-                yield from self.multi_agent_orchestrator.run_events(user_input)
-                return
+            if self.multi_agent_enabled and self.route.needs_tools:
+                if activation_for_current_task:
+                    delegate, reason = True, self.multi_agent_decision_reason
+                else:
+                    try:
+                        task_decision = decide_task_delegation(self.llm, user_input, self.route)
+                    except (ValueError, TypeError, KeyError) as exc:
+                        yield self._event(ERROR, {"message": f"无法判断是否派发子 Agent：{exc}"})
+                        yield self._event(DONE, {})
+                        return
+                    delegate, reason = task_decision.delegate, task_decision.reason
+                yield self._event(MULTI_AGENT_MODE_UPDATE, {
+                    "mode": "multi_agent" if delegate else "single",
+                    "reason": reason, "requested": False, "enabled": self.multi_agent_enabled,
+                })
+                if delegate:
+                    self._ensure_multi_agent_orchestrator()
+                    yield from self.multi_agent_orchestrator.run_events(user_input)
+                    return
 
             if self.route.needs_tools:
                 yield from self._run_native_tools_events(user_input)
@@ -578,14 +644,22 @@ class AgentRuntime:
             for candidate in candidates
         )
 
-    def resume_events(self, approved: bool) -> Generator[AgentEvent, None, None]:
+    def cancel_multi_agent_pending_events(self) -> Generator[AgentEvent, None, None]:
+        if self.multi_agent_orchestrator is None:
+            yield self._event(ERROR, {"message": "没有等待取消的多 Agent 任务"})
+            yield self._event(DONE, {})
+            return
+        yield from self.multi_agent_orchestrator.cancel_pending_events()
+
+    def resume_events(self, approved: bool, request_id: Optional[str] = None) -> Generator[AgentEvent, None, None]:
         """Resume a paused Web/API run after a permission decision."""
         if (
             self.multi_agent_orchestrator is not None
             and self.multi_agent_orchestrator.waiting_for_permission
         ):
-            yield from self.multi_agent_orchestrator.resume_events(approved)
+            yield from self.multi_agent_orchestrator.resume_events(approved, request_id=request_id)
             return
+
 
         if self._pending_tool_call is None:
             yield self._event(ERROR, {"message": "没有等待恢复的工具调用"})

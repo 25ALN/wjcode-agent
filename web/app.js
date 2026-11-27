@@ -58,6 +58,7 @@ const el = {
   activityList: document.getElementById("activityList"),
   allowPermissionButton: document.getElementById("allowPermissionButton"),
   denyPermissionButton: document.getElementById("denyPermissionButton"),
+  cancelParallelButton: document.getElementById("cancelParallelButton"),
   planningPanel: document.getElementById("planningPanel"),
   planningMode: document.getElementById("planningMode"),
   todoPanel: document.getElementById("todoPanel"),
@@ -123,6 +124,7 @@ function updateControls() {
   }
   el.allowPermissionButton.disabled = !canResolve;
   el.denyPermissionButton.disabled = !canResolve;
+  el.cancelParallelButton.disabled = !canResolve;
   el.permissionBanner.classList.toggle("is-resolving", state.resolvingPermission);
 
   if (state.resolvingPermission) setStreamState("running", "resolving");
@@ -681,6 +683,7 @@ function renderPermission(payload) {
     el.permissionTool.textContent = "工具调用";
     el.permissionReason.textContent = "";
     el.permissionArgs.textContent = "";
+    el.cancelParallelButton.classList.add("hidden");
     updateControls();
     return;
   }
@@ -691,6 +694,7 @@ function renderPermission(payload) {
   const risk = request.risk_level ? `风险级别: ${request.risk_level}` : "风险级别: unknown";
   el.permissionReason.textContent = request.reason ? `${risk} · ${request.reason}` : risk;
   el.permissionArgs.textContent = compactJson(request.args || {});
+  el.cancelParallelButton.classList.toggle("hidden", !request.parallel_batch);
   el.permissionBanner.classList.remove("hidden");
   updateControls();
 }
@@ -707,7 +711,7 @@ function upsertTool(item) {
 }
 
 function markLatestToolForApproval(payload) {
-  const id = payload.id || "";
+  const id = `${payload.agent_task_id || "main"}:${payload.id || payload.tool_name || ""}`;
   let item = id ? state.tools.find((tool) => tool.id === id) : null;
   if (!item) {
     item = [...state.tools].reverse().find((tool) => tool.name === payload.tool_name && tool.status === "running");
@@ -869,7 +873,8 @@ async function resolvePermission(approved) {
       method: "POST",
       body: JSON.stringify({ approved }),
     });
-    renderPermission(null);
+    if (state.pendingPermission?.request_id === requestId) state.pendingPermission = null;
+    renderPermission(state.pendingPermission);
     await refreshSnapshot();
   } catch (error) {
     state.pendingPermission = request;
@@ -880,6 +885,23 @@ async function resolvePermission(approved) {
     state.busy = false;
     updateControls();
     if (!state.pendingPermission && state.sessionId) el.messageInput.focus({ preventScroll: true });
+  }
+}
+
+async function cancelParallelPermissions() {
+  if (!state.sessionId || !state.pendingPermission?.parallel_batch) return;
+  state.resolvingPermission = true;
+  updateControls();
+  try {
+    await consumeSse(`/sessions/${encodeURIComponent(state.sessionId)}/permissions/cancel-parallel`, { method: "POST" });
+    renderPermission(null);
+    await refreshSnapshot();
+  } catch (error) {
+    addMessage("error", "错误", error.message);
+  } finally {
+    state.resolvingPermission = false;
+    state.busy = false;
+    updateControls();
   }
 }
 
@@ -938,6 +960,20 @@ function handleEvent(event) {
       showThinking(data.mode === "probe" ? "Inspecting task scope" : `Mode: ${data.mode}`);
       upsertActivityItem({ id: "routing", kind: "event", title: `Mode: ${data.mode}`, detail: `${data.reason || ""} (${data.probe_count || 0}/3 probes)`, status: data.mode === "probe" ? "running" : "done" });
       break;
+    case "multi_agent_mode_update":
+      upsertActivityItem({ id: "multi-agent-mode", kind: "event", title: data.mode === "multi_agent" ? "多 Agent" : "单 Agent", detail: data.reason || "", status: "done" });
+      break;
+    case "multi_agent_graph_event": {
+      const label = data.node === "explore_parallel" ? `Explore ${String(data.task_id || "").slice(0, 6)}` : data.node || "Coordinator";
+      upsertActivityItem({ id: `graph:${data.task_id || data.node}`, kind: "event", title: label, detail: data.stage || "", status: data.stage === "node_start" ? "running" : "done" });
+      break;
+    }
+    case "agent_task_update":
+    case "agent_task_result": {
+      const task = data.task || {};
+      upsertActivityItem({ id: `agent:${task.id || "unknown"}`, kind: "event", title: `${task.role || "Agent"} ${String(task.id || "").slice(0, 6)}`, detail: data.message || task.result?.summary || "", status: task.status === "running" ? "running" : "done" });
+      break;
+    }
     case "assistant_text":
       state.pendingAssistantText = data.content || "";
       state.lastAssistantText = state.pendingAssistantText;
@@ -952,13 +988,13 @@ function handleEvent(event) {
     }
     case "tool_call":
       showThinking(data.name ? `Using ${data.name}` : "Using tool");
-      upsertActivityItem({ id: `tool:${data.id || data.name}`, kind: "tool", title: data.name || "tool", detail: "running", status: "running" });
-      upsertTool({ id: data.id, name: data.name, args: data.args, status: "running" });
+      upsertActivityItem({ id: `tool:${data.agent_task_id || "main"}:${data.id || data.name}`, kind: "tool", title: data.name || "tool", detail: data.agent_role || "running", status: "running" });
+      upsertTool({ id: `${data.agent_task_id || "main"}:${data.id || data.name}`, name: data.name, args: data.args, status: "running" });
       break;
     case "tool_result":
       showThinking("Reading tool result");
-      upsertActivityItem({ id: `tool:${data.id || data.name}`, kind: "tool", title: data.name || "tool", detail: "done", status: "done" });
-      upsertTool({ id: data.id, name: data.name, content: data.content, status: "done" });
+      upsertActivityItem({ id: `tool:${data.agent_task_id || "main"}:${data.id || data.name}`, kind: "tool", title: data.name || "tool", detail: data.agent_role || "done", status: "done" });
+      upsertTool({ id: `${data.agent_task_id || "main"}:${data.id || data.name}`, name: data.name, content: data.content, status: "done" });
       break;
     case "planning_update":
       showThinking("Planning");
@@ -1025,6 +1061,7 @@ el.refreshButton.addEventListener("click", async () => {
 el.deleteSessionButton.addEventListener("click", deleteSession);
 el.allowPermissionButton.addEventListener("click", () => resolvePermission(true));
 el.denyPermissionButton.addEventListener("click", () => resolvePermission(false));
+el.cancelParallelButton.addEventListener("click", cancelParallelPermissions);
 
 el.messageForm.addEventListener("submit", async (event) => {
   event.preventDefault();

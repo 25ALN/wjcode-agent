@@ -22,11 +22,12 @@ from core.events import (
     make_event,
 )
 from core.intent import contains_keyword
-from core.memory import ShortMemory
 from core.runtime.message import Message
-from tools.registry import ToolRegistry
 
 from .models import AgentRole, AgentTask, AgentTaskResult, TaskStatus
+from .models import FailureKind
+from .outcome import classify_tool_result
+from .worker import make_worker_runtime, restricted_registry
 
 if TYPE_CHECKING:  # pragma: no cover
     from core.runtime.agent_runtime import AgentRuntime
@@ -40,37 +41,6 @@ ACTION_KEYWORDS = (
     "测试", "运行", "执行", "检查", "调试", "定位", "复现", "编写",
     "fix", "implement", "refactor", "test", "debug", "run",
 )
-
-ROLE_TOOLS = {
-    AgentRole.EXPLORE: ("ls", "grep", "read_file"),
-    AgentRole.IMPLEMENT: ("ls", "grep", "read_file", "edit_file", "write_file"),
-    AgentRole.TEST: ("ls", "grep", "read_file", "execute_code"),
-    AgentRole.COORDINATOR: (),
-}
-
-ROLE_PROMPTS = {
-    AgentRole.EXPLORE: (
-        "你是 ExploreAgent，只负责只读代码探索和证据收集。"
-        "只能根据实际工具结果下结论；不要修改文件、运行命令或猜测实现。"
-        "最终输出应包含相关文件、调用链、根因假设和不确定项。"
-    ),
-    AgentRole.IMPLEMENT: (
-        "你是 ImplementAgent，只在明确任务范围内实现修改。"
-        "先阅读必要文件，再作最小改动；不要联网、删除文件或扩大修改范围。"
-        "最终输出应列出修改文件、行为变化、未验证风险和建议验证命令。"
-    ),
-    AgentRole.TEST: (
-        "你是 TestAgent，独立验证前序改动。"
-        "只读取代码和执行测试/检查，不修改业务文件。"
-        "最终输出必须明确通过、失败或阻塞，并列出实际运行命令和关键结果。"
-    ),
-    AgentRole.COORDINATOR: (
-        "你是 CoordinatorAgent。根据用户需求和各 Worker 的结构化结果给出最终答复。"
-        "只能把有证据或已验证的内容表述为结论；明确剩余风险和阻塞。"
-        "不要声称自己执行了未出现在 Worker 结果中的操作。"
-    ),
-}
-
 
 class MultiAgentOrchestrator:
     """Run Explore -> Implement -> Test and retain permission-resume state."""
@@ -144,6 +114,7 @@ class MultiAgentOrchestrator:
         final_text = ""
         error_text = ""
         evidence: List[str] = []
+        tool_failures: list[tuple[FailureKind, str]] = []
         for event in events:
             if event.type == PERMISSION_REQUEST:
                 task.status = TaskStatus.WAITING_PERMISSION
@@ -162,13 +133,16 @@ class MultiAgentOrchestrator:
                     value = str(payload.get("result") or payload.get("content") or "").strip()
                     if value:
                         evidence.append(value[:500])
+                    failure = classify_tool_result(task.role, str(payload.get("name") or ""), value)
+                    if failure != FailureKind.NONE:
+                        tool_failures.append((failure, value[:500]))
                 continue
             if event.type == FINAL:
                 final_text = str(event.data.get("content") or "").strip()
             elif event.type == ERROR:
                 error_text = str(event.data.get("message") or "").strip()
 
-        task.result = self._build_worker_result(task.role, final_text, evidence, error_text)
+        task.result = self._build_worker_result(task.role, final_text, evidence, error_text, tool_failures)
         task.status = task.result.status
         yield self._task_event(task, "执行完成")
         yield make_event(
@@ -210,6 +184,7 @@ class MultiAgentOrchestrator:
         final_text: str,
         tool_evidence: List[str],
         error_text: str,
+        tool_failures: Optional[list[tuple[FailureKind, str]]] = None,
     ) -> AgentTaskResult:
         text = (final_text or "Worker 未返回文本结论。").strip()
         status = TaskStatus.FAILED if error_text else self._status_from_text(role, text)
@@ -227,6 +202,7 @@ class MultiAgentOrchestrator:
             evidence=self._unique(evidence)[:8],
             next_action=next_action,
             error=error_text or None,
+            result_source="baseline",
         )
 
     @classmethod
@@ -348,30 +324,10 @@ class MultiAgentOrchestrator:
             acceptance_criteria=["报告实际验证命令", "明确通过、失败或阻塞"],
         )
     def _make_worker(self, task: AgentTask) -> "AgentRuntime":
-        from core.runtime.agent_runtime import AgentRuntime
+        return make_worker_runtime(self.parent_runtime, task)
 
-        registry = self._restricted_registry(task.role)
-        parent = self.parent_runtime
-        return AgentRuntime(
-            llm_client=parent.llm,
-            memory=ShortMemory(max_length=24, max_tokens=min(parent.max_conversation_tokens, 12000)),
-            system_prompt=ROLE_PROMPTS[task.role] + "\n已有工作记录（仅作证据参考）：\n" + (parent._get_scratchpad_context() or ""),
-            tool_registry=registry,
-            permission_fn=parent.permission_fn,
-            session_id=parent.session_id,
-        )
-
-    def _restricted_registry(self, role: AgentRole) -> Optional[ToolRegistry]:
-        source = self.parent_runtime.tool_registry
-        allowed = ROLE_TOOLS[role]
-        if source is None or not allowed:
-            return None
-        registry = ToolRegistry()
-        for name in allowed:
-            tool = source.get(name)
-            if tool is not None:
-                registry.register(tool)
-        return registry
+    def _restricted_registry(self, role: AgentRole):
+        return restricted_registry(self.parent_runtime.tool_registry, role)
 
     def _task_input(self, task: AgentTask) -> str:
         upstream = self._results_text()
@@ -381,8 +337,12 @@ class MultiAgentOrchestrator:
             f"【你的子任务】\n{task.instruction}\n\n"
             f"【验收标准】\n{criteria}\n\n"
             f"【已完成 Worker 的结构化结果】\n{upstream or '暂无。'}\n\n"
-            "【输出格式】保留自然语言说明，并分别写出：状态: completed/failed；摘要: ...；证据: ...；下一步: implement/test/retry_implement/finish。"
+            + self._worker_output_instruction()
         )
+
+    @staticmethod
+    def _worker_output_instruction() -> str:
+        return "【输出格式】保留自然语言说明，并分别写出：状态: completed/failed；摘要: ...；证据: ...；下一步: implement/test/retry_implement/finish。"
 
     def _coordinator_input(self) -> str:
         return (
